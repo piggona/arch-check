@@ -428,6 +428,58 @@ function sniffConfigCompat(filePath) {
     '详见 /arch-check 配置兼容性专项。';
 }
 
+// ---------- 七彩石（Rainbow）配置同步嗅探 ----------
+// 项目使用七彩石配置中心时，配置项以七彩石为准、每个环境一套独立分组——
+// 代码/配置文件里新增的 key 若没在七彩石各环境同步并发布，实例上线即读不到。
+// 单文件判断不了"同步了没有"，只做 NOTE 级提醒，永不 enforce。
+// 项目是否使用七彩石：依赖清单或 ARCHITECTURE.md 出现 rainbow/七彩石；
+// 可用 ARCH_CHECK_RAINBOW=on|off 强制开/关（探测不准时兜底）。
+const RAINBOW_DEP_FILES = ['pom.xml', 'package.json', 'go.mod', 'requirements.txt',
+  'build.gradle', 'ARCHITECTURE.md'];
+const RAINBOW_RE = /rainbow|七彩石/i;
+const CONFIG_READ_RE = /process\.env\.\w+|os\.environ|os\.getenv\s*\(|@Value\s*\(\s*['"]\$\{|\bConfigService\b|config\.get\s*\(\s*['"]|viper\.\w+\s*\(\s*['"]/;
+let rainbowCache = null;
+
+function findProjectRoot(start) {
+  let dir = start;
+  for (let i = 0; i < 6; i++) {
+    if (fs.existsSync(path.join(dir, '.git'))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return start;
+}
+
+function usesRainbow() {
+  if (rainbowCache !== null) return rainbowCache;
+  const forced = (process.env.ARCH_CHECK_RAINBOW || '').toLowerCase();
+  if (forced === 'on') return (rainbowCache = true);
+  if (forced === 'off') return (rainbowCache = false);
+  rainbowCache = false;
+  try {
+    const root = findProjectRoot(process.cwd());
+    for (const name of RAINBOW_DEP_FILES) {
+      const f = path.join(root, name);
+      if (fs.existsSync(f) && RAINBOW_RE.test(fs.readFileSync(f, 'utf8'))) {
+        rainbowCache = true;
+        break;
+      }
+    }
+  } catch (e) { /* 读不到就当没用，宁可漏报 */ }
+  return rainbowCache;
+}
+
+function sniffRainbowSync(filePath, source) {
+  if (!usesRainbow()) return null;
+  const touchedConfig = CONFIG_FILE_RE.test(filePath) || CONFIG_READ_RE.test(source || '');
+  if (!touchedConfig) return null;
+  return '七彩石同步提醒: 本次改动涉及配置项 — 请确认已同步到七彩石平台对应分组，' +
+    '且所有环境（开发/测试/预发布/正式等，以项目实际环境清单为准）均已同步并发布生效；' +
+    '代码读取新配置项应给默认值，避免配置变更与代码发版交叉导致实例读不到配置。' +
+    '详见 /arch-check 七彩石配置同步专项。';
+}
+
 // ---------- 主流程 ----------
 if (config.watcher === 'off') process.exit(0);
 
@@ -442,11 +494,11 @@ readHookInput((event) => {
     const isConfigFile = CONFIG_FILE_RE.test(filePath);
     if (!isCodeFile && !isConfigFile) process.exit(0);
 
-    // 配置文件：只输出兼容性提醒，不做代码级嗅探
+    // 配置文件：只输出兼容性/七彩石同步提醒，不做代码级嗅探
     if (isConfigFile && !isCodeFile) {
-      const configNote = sniffConfigCompat(filePath);
-      if (configNote) {
-        writeHookOutput('PostToolUse', configNote);
+      const configNotes = [sniffConfigCompat(filePath), sniffRainbowSync(filePath, '')].filter(Boolean);
+      if (configNotes.length) {
+        writeHookOutput('PostToolUse', configNotes.join(' '));
       }
       process.exit(0);
     }
@@ -471,6 +523,7 @@ readHookInput((event) => {
       sniffColumnComment(source),                  // 列缺 COMMENT 提醒（永不 enforce）
       sniffPrefixIndex(source),                    // 长 VARCHAR 缺前缀索引提醒（永不 enforce）
       sniffConfigCompat(filePath),                 // 配置兼容性提醒（代码文件也可能是配置）
+      sniffRainbowSync(filePath, source),           // 七彩石配置同步提醒（仅项目使用七彩石时）
     ].filter(Boolean);
 
     const hardHits = [archHit && archHit.msg, sql.hard, loopInsert, timeoutSniff.hard, datetimeHit, floatDoubleHit].filter(Boolean);

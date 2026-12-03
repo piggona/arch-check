@@ -11,6 +11,7 @@
 | 架构债台账 | `/arch-debt` | 收割全库 `arch-debt:` 注释，标注在期/到期/no-trigger |
 | **交付文档** | `/handoff [feature\|bugfix\|script]` | 对话结束后自动判断任务类型并生成交付文档 |
 | **CNB Issue** | `/cnb-issue [<repo>] [--dry-run]` | 从当前代码提交生成需求 Issue 单并上传 CNB（默认 `genie/genie`，需 CNB MCP） |
+| **七彩石配置同步检查** | 自动（配置相关变更时） | 项目使用七彩石时，检查配置项是否同步到七彩石且覆盖所有环境并已发布 |
 | 速查 | `/arch-help` | 命令、标记语法、配置项 |
 | 自动嗅探 | 钩子（免操作） | 会话启动注入架构意识；每次写/改文件后 50ms 内嗅探常见违规 |
 | 专职审查员 | `@arch-reviewer` | 子代理（仅 Claude），多文件重构后整体把关 |
@@ -46,6 +47,7 @@ npm test && npm run validate                # 跑测试与结构校验
 |---|---|---|
 | `ARCH_CHECK_WATCHER` | `hint` | 写后嗅探强度：`hint` 提醒 / `enforce` 阻断式提醒（代理自我修正）/ `off` |
 | `ARCH_CHECK_ACTIVATE` | `on` | 会话启动注入开关 |
+| `ARCH_CHECK_RAINBOW` | 自动探测 | 强制开/关七彩石提醒 `on`/`off`（默认按依赖清单或 ARCHITECTURE.md 是否含 rainbow） |
 
 钩子需要 `node` 在 PATH 上；没有 node 时技能与命令仍可用，仅自动行为失效。
 

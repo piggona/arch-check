@@ -15,11 +15,12 @@ const root = path.join(__dirname, '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arch-check-test-'));
 process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
-function run(script, env, input = '') {
+function run(script, env, input = '', cwd) {
   return spawnSync(process.execPath, [path.join(root, 'hooks', script)], {
     env: { ...process.env, ...env },
     input,
     encoding: 'utf8',
+    cwd,
   });
 }
 
@@ -879,4 +880,75 @@ test('watcher: .sql 文件中的 DATETIME → 输出时间字段类型违规', (
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
   assert.match(out.hookSpecificOutput.additionalContext, /时间字段类型违规|DATETIME/);
+});
+
+// ---------- 七彩石（Rainbow）配置同步嗅探 ----------
+
+function rainbowProject(withRainbow) {
+  const proj = path.join(tmp, withRainbow ? 'proj-rainbow' : 'proj-plain');
+  fs.mkdirSync(path.join(proj, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'pom.xml'),
+    withRainbow ? '<dependencies><artifactId>rainbow-sdk</artifactId></dependencies>\n' : '<project/>\n');
+  return proj;
+}
+
+test('watcher: 使用七彩石的项目修改 .env → 输出七彩石同步提醒', () => {
+  const proj = rainbowProject(true);
+  const f = path.join(proj, '.env');
+  fs.writeFileSync(f, 'NEW_FEATURE_ENABLED=true\n');
+  const r = run('arch-watcher.js', {}, evt(f), proj);
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.match(out.hookSpecificOutput.additionalContext, /七彩石同步提醒/);
+  assert.match(out.hookSpecificOutput.additionalContext, /所有环境/);
+});
+
+test('watcher: 未使用七彩石的项目修改 .env → 无七彩石提醒', () => {
+  const proj = rainbowProject(false);
+  const f = path.join(proj, '.env');
+  fs.writeFileSync(f, 'NEW_FEATURE_ENABLED=true\n');
+  const r = run('arch-watcher.js', {}, evt(f), proj);
+  const out = JSON.parse(r.stdout);
+  assert.doesNotMatch(out.hookSpecificOutput.additionalContext, /七彩石/);
+});
+
+test('watcher: 七彩石项目的代码新增 process.env 读取 → 输出七彩石同步提醒', () => {
+  const proj = rainbowProject(true);
+  const f = writeFixture('src/service/feature.ts',
+    "export const enabled = process.env.NEW_FEATURE_ENABLED === 'true';\n");
+  const r = run('arch-watcher.js', {}, evt(f), proj);
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.match(out.hookSpecificOutput.additionalContext, /七彩石同步提醒/);
+});
+
+test('watcher: 七彩石项目的代码不读配置 → 无七彩石提醒（防误报）', () => {
+  const proj = rainbowProject(true);
+  const f = writeFixture('src/service/plain.ts', 'export const add = (a, b) => a + b;\n');
+  const r = run('arch-watcher.js', {}, evt(f), proj);
+  assert.equal(r.stdout, '');
+});
+
+test('watcher: ARCH_CHECK_RAINBOW=off 可关闭，=on 可强制开启', () => {
+  const proj = rainbowProject(true);
+  const envFile = path.join(proj, '.env');
+  fs.writeFileSync(envFile, 'K=1\n');
+  const off = run('arch-watcher.js', { ARCH_CHECK_RAINBOW: 'off' }, evt(envFile), proj);
+  assert.doesNotMatch(JSON.parse(off.stdout).hookSpecificOutput.additionalContext, /七彩石/);
+
+  const plain = rainbowProject(false);
+  const plainEnv = path.join(plain, '.env');
+  fs.writeFileSync(plainEnv, 'K=1\n');
+  const on = run('arch-watcher.js', { ARCH_CHECK_RAINBOW: 'on' }, evt(plainEnv), plain);
+  assert.match(JSON.parse(on.stdout).hookSpecificOutput.additionalContext, /七彩石同步提醒/);
+});
+
+test('watcher(enforce): 七彩石提醒不升级为 block（NOTE 级）', () => {
+  const proj = rainbowProject(true);
+  const envFile = path.join(proj, '.env');
+  fs.writeFileSync(envFile, 'K=1\n');
+  const r = run('arch-watcher.js', { ARCH_CHECK_WATCHER: 'enforce' }, evt(envFile), proj);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.decision, undefined);
+  assert.match(out.hookSpecificOutput.additionalContext, /七彩石同步提醒/);
 });

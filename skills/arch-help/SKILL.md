@@ -45,7 +45,10 @@ description: >
    数据库字段规范——VARCHAR 长度 >10 必须前缀索引、每列必须有 COMMENT、
    禁止 FLOAT/DOUBLE 改用 DECIMAL（浮点精度丢失不适合业务计算）；
    配置兼容性——配置修改必须向后兼容，新增配置有默认值、改名保留旧名称、
-   格式变更兼容旧格式、删除前确认无人使用
+   格式变更兼容旧格式、删除前确认无人使用；
+   七彩石配置同步（项目使用七彩石时）——新增/修改/删除的配置项必须同步到七彩石
+   且所有环境都同步并发布生效，读新 key 给默认值，配置变更与代码发版不交叉，
+   无法确认是否同步时标 WARN 要求用户确认
 
 ## arch-debt 标记语法
 
@@ -69,7 +72,9 @@ description: >
   DATETIME/DATE——提醒改为 TIMESTAMP 以兼容大数据平台映射、DDL/ORM 中数值字段
   使用 FLOAT/DOUBLE——提醒改为 DECIMAL 避免浮点精度丢失、CREATE TABLE 中列缺少
   COMMENT——提醒每列都加注释、VARCHAR(>10) 字段缺前缀索引——提醒使用前缀索引、
-  修改配置文件（.env/yaml/properties 等）——提醒确认向后兼容既有配置）。
+  修改配置文件（.env/yaml/properties 等）——提醒确认向后兼容既有配置；
+  项目使用七彩石时，修改配置文件或代码新增配置 key 读取——提醒同步到七彩石
+  所有环境并发布生效）。
   提醒强度由 `ARCH_CHECK_WATCHER` 控制：`hint`（默认，仅提示）/
   `enforce`（输出阻断提醒，代理会自我修正）/ `off`
 
@@ -79,3 +84,4 @@ description: >
 |---|---|---|
 | `ARCH_CHECK_WATCHER` | `hint` | 写后嗅探强度 hint/enforce/off |
 | `ARCH_CHECK_ACTIVATE` | `on` | 会话注入开关 on/off |
+| `ARCH_CHECK_RAINBOW` | 自动探测 | 强制开/关七彩石提醒 on/off（默认按依赖清单/ARCHITECTURE.md 是否含 rainbow） |
