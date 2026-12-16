@@ -532,6 +532,29 @@ function sniffRateLimit(filePath, source) {
     '可在 ARCHITECTURE.md 注明中间件位置。详见 /arch-check 用户维度限流专项。';
 }
 
+// ---------- 输入截断嗅探：长度敏感组件前必须截断 ----------
+// 日志、字符串分词/词法、网络上传对输入长度敏感：未截断的外部输入写日志会刷爆磁盘、
+// 整段分词会吃满 CPU/内存、无上限的上传会打满带宽和存储。
+// 单文件判断不了输入是否"外部可控"，只按"出现敏感 sink 且全文件无截断"提醒，
+// 永不 enforce。ARCH_CHECK_TRUNCATE=off 可关闭。
+const TRUNC_SINKS = [
+  { name: '日志', re: /(?:log|logger|logging|logr|zap|slog|printk)\w*\.(?:info|warn|warning|error|debug|fatal|trace|printf?|infof|warnf|warningf|errorf|debugf|fatalf)\s*\([^;]*(?:JSON\.stringify|\.toString\(\)|\.to_string\(\)|\.repr\(\)|str\(|repr\(|fmt\.Sprint|fmt\.Errorf)/i },
+  { name: '分词/词法', re: /\.split\(\s*['"]|\.rsplit\(|\.tokenize\(|\bword_tokenize\(|re\.(?:split|findall|finditer|sub)\(|regexp?\.(?:MustCompile|compile|match)\s*\(|strings\.(?:Split|Fields)\s*\(|\.match(?:All)?\s*\(\s*\/|\.replace\s*\(\s*\/[^/]*[gimsuy]*\s*,/i },
+  { name: '网络IO/上传', re: /(?:upload|put_object|putObject|upload_file|uploadFile|send_body|sendBody|sendBeacon)\s*\(|requests\.(?:post|put|request)\s*\(|http\.(?:Post|put)\s*\(|fetch\s*\(\s*[^)]*\bbody\s*:|\.send\s*\(\s*(?:body|data|payload|form|JSON\.stringify|buffer)\b|io\.Copy\s*\(|\.write\s*\(\s*(?:body|data|payload|buffer|chunk)\b/i },
+];
+// 【定制点】补你们项目里的截断工具函数名/上限常量名，避免已截断的文件被提醒。
+const TRUNC_RE = /truncat|\b\w*max\w*(?:len|length|size|bytes|chars)\w*\b|\bslice\s*\(\s*0\s*,|\.substring\s*\(\s*0\s*,|\.substr\s*\(\s*0\s*,|\.sub\s*\(\s*0\s*,|\[\s*:\s*(?:\d+|[A-Za-z_]\w*(?:\s*\(|\.\w+)?)\s*\]|\[0\s*:\s*[^\]]+\]|runeCountIn|utf8\.RuneCount/i;
+
+function sniffTruncate(source) {
+  if ((process.env.ARCH_CHECK_TRUNCATE || '').toLowerCase() === 'off') return null;
+  if (TRUNC_RE.test(source)) return null;
+  const hits = TRUNC_SINKS.filter((s) => s.re.test(source)).map((s) => s.name);
+  if (!hits.length) return null;
+  return '输入截断提醒: 本文件涉及对长度敏感的操作（' + hits.join('、') +
+    '），但未见输入截断/长度上限 — 写日志、分词/词法处理、网络IO上传前必须先截断输入' +
+    '（按字节/字符安全截断，阈值从配置读，超出时记原始长度）。详见 /arch-check 输入截断专项。';
+}
+
 // ---------- 主流程 ----------
 if (config.watcher === 'off') process.exit(0);
 
@@ -579,6 +602,7 @@ readHookInput((event) => {
       sniffRainbowSync(filePath, source),           // 七彩石配置同步提醒（仅项目使用七彩石时）
       panicHit && panicHit.note,                    // recover 未上报 / defer 无 recover 提醒（永不 enforce）
       sniffRateLimit(filePath, source),             // 接口无用户维度限流提醒（永不 enforce）
+      sniffTruncate(source),                     // 长度敏感操作无截断提醒（永不 enforce）
     ].filter(Boolean);
 
     const hardHits = [archHit && archHit.msg, sql.hard, loopInsert, timeoutSniff.hard, datetimeHit, floatDoubleHit, panicHit && panicHit.hard].filter(Boolean);

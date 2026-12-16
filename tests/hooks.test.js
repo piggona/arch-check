@@ -1061,3 +1061,61 @@ test('watcher: ARCH_CHECK_RATELIMIT=off → 关闭限流提醒', () => {
   const r = run('arch-watcher.js', { ARCH_CHECK_RATELIMIT: 'off' }, evt(f));
   assert.equal(r.stdout, '');
 });
+
+// ---------- 输入截断嗅探 ----------
+
+test('watcher: 日志打印 JSON.stringify 的对象且全文件无截断 → 输出输入截断提醒', () => {
+  const f = writeFixture('src/service/order.ts',
+    "export const save = async (req, res) => {\n" +
+    "  logger.info('order', JSON.stringify(req.body));\n" +
+    "  return db.insert(req.body);\n};\n");
+  const r = run('arch-watcher.js', {}, evt(f));
+  assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, /输入截断提醒.*日志/);
+});
+
+test('watcher: 字符串分词/正则处理且无截断 → 输出输入截断提醒（分词/词法）', () => {
+  const f = writeFixture('src/service/text.ts',
+    "export const words = (s: string) => s.split(',').map((w) => w.match(/^\\w+$/));\n");
+  const r = run('arch-watcher.js', {}, evt(f));
+  assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, /输入截断提醒.*分词\/词法/);
+});
+
+test('watcher: 带请求体的上传且无截断 → 输出输入截断提醒（网络IO/上传）', () => {
+  const f = writeFixture('src/service/up.py',
+    "import requests\n\n\ndef push(data):\n    return requests.post('https://x/y', data=data)\n");
+  const r = run('arch-watcher.js', {}, evt(f));
+  assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, /输入截断提醒.*网络IO\/上传/);
+});
+
+test('watcher: 已有截断/长度上限 → 无截断提醒', () => {
+  const f = writeFixture('src/service/order.ts',
+    "export const save = async (req, res) => {\n" +
+    "  logger.info('order', JSON.stringify(req.body).slice(0, MAX_LOG_LEN));\n" +
+    "  return db.insert(req.body);\n};\n");
+  const r = run('arch-watcher.js', {}, evt(f));
+  assert.doesNotMatch(r.stdout, /输入截断提醒/);
+});
+
+test('watcher: 纯下载 fetch(url) 与普通文件 → 无截断提醒（防误报）', () => {
+  const dl = writeFixture('src/services/fetch.ts', "const resp = await fetch('https://api.example.com/data');\n");
+  assert.equal(run('arch-watcher.js', {}, evt(dl)).stdout, '');
+  const plain = writeFixture('src/service/add.ts', 'export const add = (a, b) => a + b;\n');
+  assert.equal(run('arch-watcher.js', {}, evt(plain)).stdout, '');
+});
+
+test('watcher(enforce): 截断提醒不升级为 block；ARCH_CHECK_TRUNCATE=off 可关闭', () => {
+  const f = writeFixture('src/service/order.ts',
+    "export const save = async (req) => {\n  logger.info('o', JSON.stringify(req.body));\n};\n");
+  const hard = run('arch-watcher.js', { ARCH_CHECK_WATCHER: 'enforce' }, evt(f));
+  assert.equal(JSON.parse(hard.stdout).decision, undefined);
+  assert.equal(run('arch-watcher.js', { ARCH_CHECK_TRUNCATE: 'off' }, evt(f)).stdout, '');
+});
+
+test('watcher: 调用了 rateLimit 不会被当成"已截断" → 仍输出截断提醒', () => {
+  const f = writeFixture('src/service/order.ts',
+    "export const save = async (req) => {\n" +
+    "  await rateLimit(req.user.id);\n" +
+    "  logger.info('o', JSON.stringify(req.body));\n};\n");
+  const r = run('arch-watcher.js', {}, evt(f));
+  assert.match(r.stdout, /输入截断提醒/);
+});
