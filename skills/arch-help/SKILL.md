@@ -48,7 +48,10 @@ description: >
    格式变更兼容旧格式、删除前确认无人使用；
    七彩石配置同步（项目使用七彩石时）——新增/修改/删除的配置项必须同步到七彩石
    且所有环境都同步并发布生效，读新 key 给默认值，配置变更与代码发版不交叉，
-   无法确认是否同步时标 WARN 要求用户确认
+   无法确认是否同步时标 WARN 要求用户确认；
+   panic/recover（Go）——服务逻辑里的 panic 必须在入口 defer+recover 兜底并上报
+   （日志带 request_id 和堆栈、告警），再返回可识别错误；未 recover 的 panic 终结
+   整个进程，recover 只捕获同一 goroutine，子 goroutine 须自带 recover
 
 ## arch-debt 标记语法
 
@@ -74,7 +77,9 @@ description: >
   COMMENT——提醒每列都加注释、VARCHAR(>10) 字段缺前缀索引——提醒使用前缀索引、
   修改配置文件（.env/yaml/properties 等）——提醒确认向后兼容既有配置；
   项目使用七彩石时，修改配置文件或代码新增配置 key 读取——提醒同步到七彩石
-  所有环境并发布生效）。
+  所有环境并发布生效；Go 文件函数/匿名函数块里有 panic 且无 defer 也无 recover——
+  提醒在入口 defer+recover 兜底并上报，recover 后无日志/上报或有 defer 无 recover——
+  提醒确认并补上报）。
   提醒强度由 `ARCH_CHECK_WATCHER` 控制：`hint`（默认，仅提示）/
   `enforce`（输出阻断提醒，代理会自我修正）/ `off`
 

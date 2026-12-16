@@ -194,6 +194,21 @@
 | `config/config.yaml` | 应用配置 | YAML |
 | `application.properties` | Spring Boot 配置 | properties |
 
+## panic 与 recover（Go）
+
+<!-- 项目有 Go 服务时按实际框架修改；arch-check 的"panic/recover 专项"按本节执行 -->
+
+- **接口逻辑里不裸 panic**：服务逻辑（handler / 用例 / 领域代码）中出现的 panic
+  必须有 recover 兜底；`main`/`init` 的启动期 panic 才是允许的。
+- **入口统一兜底**：HTTP / gRPC handler、MQ 消费者、定时任务、异步任务入口都用
+  `defer func(){ if r := recover(); r != nil { ... } }()` 兜底。
+  <统一中间件位置，如 `middleware/recovery.go`>
+- **子 goroutine 自带 recover**：`go func(){}` 内必须自己 defer recover，
+  外层的 recover 捕获不到它。
+- **recover 必须上报**：记错误日志（request_id + recover 值 + `debug.Stack()`）、
+  打告警/错误指标，并返回调用方可识别的错误（500 / 错误码 / 任务置失败）；
+  禁止静默吞掉。
+
 ## 配置中心（七彩石 / Rainbow）
 
 <!-- 项目使用七彩石时填写本节并删掉本注释；arch-check 的"七彩石配置同步专项"按本节执行。

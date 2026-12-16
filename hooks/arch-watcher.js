@@ -480,6 +480,42 @@ function sniffRainbowSync(filePath, source) {
     '详见 /arch-check 七彩石配置同步专项。';
 }
 
+// ---------- panic/recover 嗅探：服务逻辑里的 panic 必须 recover 并上报 ----------
+// Go 里未 recover 的 panic 会终结整个进程——接口逻辑中一个坏请求就能打挂整个服务。
+// 按函数块判断：块内有 panic( 且既无 recover 也无 defer = 确定性缺失（可 enforce）；
+// 有 defer 无 recover（可能是 defer handle() 模式）或 recover 后无上报 = 仅提醒。
+// main/init 允许启动期 panic；_test.go 不检查。
+const GO_PANIC_RE = /(^|[^\w.])panic\s*\(/;
+const REPORT_RE = /log\.|logger|sentry|report|metrics|alert|\.Errorf?\s*\(|\.Warnf?\s*\(|\.Error\s*\(|\.Printf\s*\(|print[kl]?[ln]?\s*\(/i;
+
+function sniffPanicRecover(filePath, source) {
+  if (!/\.go$/.test(filePath) || /_test\.go$/.test(filePath)) return null;
+  if (!GO_PANIC_RE.test(source)) return null;
+  let hard = null;
+  const notes = [];
+  const chunks = source.split(/\n(?=\s*func\b)/);
+  chunks.forEach((chunk) => {
+    if (!GO_PANIC_RE.test(chunk)) return;
+    const head = chunk.match(/^\s*func\s*(?:\([^)]*\))?\s*(\w+)\s*\(/);
+    const name = head ? head[1] : '';
+    if (name === 'main' || name === 'init') return;
+    const line = source.slice(0, source.indexOf(chunk)).split('\n').length;
+    const where = name ? `函数 ${name}` : `匿名函数块`;
+    if (/\brecover\s*\(/.test(chunk)) {
+      if (!REPORT_RE.test(chunk)) {
+        notes.push(`panic/recover 提醒: ${where} 已 recover 但块内未见日志/上报调用 — recover 后必须记录并上报（日志带 request_id、错误栈，必要时告警），否则故障被静默吞掉。`);
+      }
+      return;
+    }
+    if (/\bdefer\b/.test(chunk)) {
+      notes.push(`panic/recover 提醒: ${where} 含 panic 且有 defer 但块内无 recover — 确认延迟函数里确实做了 recover，否则 panic 会终结进程。`);
+      return;
+    }
+    hard = hard || `panic/recover 违规: ${where}（约第 ${line} 行）直接 panic，既无 defer 也无 recover — 未捕获的 panic 会终结整个进程、影响全部接口可用性。在请求入口用 defer + recover() 兜底并上报。`;
+  });
+  return hard || notes.length ? { hard, note: notes.join(' ') || null } : null;
+}
+
 // ---------- 主流程 ----------
 if (config.watcher === 'off') process.exit(0);
 
@@ -490,7 +526,7 @@ readHookInput((event) => {
     if (!filePath || typeof filePath !== 'string') process.exit(0);
 
     // 文件类型识别：代码/SQL 文件走全部嗅探；配置文件只做兼容性提醒
-    const isCodeFile = /\.(js|jsx|ts|tsx|mjs|cjs|py|sql)$/.test(filePath);
+    const isCodeFile = /\.(js|jsx|ts|tsx|mjs|cjs|py|sql|go)$/.test(filePath);
     const isConfigFile = CONFIG_FILE_RE.test(filePath);
     if (!isCodeFile && !isConfigFile) process.exit(0);
 
@@ -513,6 +549,7 @@ readHookInput((event) => {
     const timeoutSniff = sniffTimeoutDesign(source); // 单窗口超时（可 enforce）+ 阈值硬编码提醒
     const datetimeHit = sniffDatetimeType(source); // DATETIME/DATE 类型（可 enforce）
     const floatDoubleHit = sniffFloatDouble(source); // FLOAT/DOUBLE 类型（可 enforce）
+    const panicHit = sniffPanicRecover(filePath, source); // panic 无 recover（可 enforce）+ 未上报提醒
     const notes = [
       sniffPollingConsumer(source),                // 状态同步提醒（永不 enforce）
       sniffLogTrace(source, layer),                // 日志串联提醒（永不 enforce）
@@ -524,9 +561,10 @@ readHookInput((event) => {
       sniffPrefixIndex(source),                    // 长 VARCHAR 缺前缀索引提醒（永不 enforce）
       sniffConfigCompat(filePath),                 // 配置兼容性提醒（代码文件也可能是配置）
       sniffRainbowSync(filePath, source),           // 七彩石配置同步提醒（仅项目使用七彩石时）
+      panicHit && panicHit.note,                    // recover 未上报 / defer 无 recover 提醒（永不 enforce）
     ].filter(Boolean);
 
-    const hardHits = [archHit && archHit.msg, sql.hard, loopInsert, timeoutSniff.hard, datetimeHit, floatDoubleHit].filter(Boolean);
+    const hardHits = [archHit && archHit.msg, sql.hard, loopInsert, timeoutSniff.hard, datetimeHit, floatDoubleHit, panicHit && panicHit.hard].filter(Boolean);
     if (config.watcher === 'enforce' && hardHits.length) {
       writeHookOutput('PostToolUse', null, {
         decision: 'block',

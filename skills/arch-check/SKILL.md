@@ -138,6 +138,9 @@ git diff [--staged] -- <file>   # 逐文件细看（只看新增/修改的 impor
    涉及配置文件修改，或代码中配置 key 的新增/改名/删除（`process.env.X`、
    `os.getenv('X')`、`@Value("${x}")`、`config.get('x')`、`ConfigService`、
    `viper.Get*('x')`）时，转"七彩石配置同步专项"逐条检查。
+16. **panic/recover 触发**：变更涉及 Go 文件（`.go`，`_test.go` 除外）中出现
+   `panic(` 的函数，或 panic 所在函数的 `defer`/`recover`/上报逻辑变化时，
+   转"panic/recover 专项"逐条检查。
 
 ### 状态同步专项：长耗时任务的竞态与中间态
 
@@ -970,6 +973,80 @@ SQLAlchemy `Column(DateTime)`/`Column(Date)`、JPA `@Temporal`、Prisma schema
    TIMEOUT = parse_duration(raw_timeout) if isinstance(raw_timeout, str) and not raw_timeout.isdigit() else int(raw_timeout)
 ```
 
+### panic/recover 专项：服务逻辑里的 panic 必须 recover 并上报
+
+**适用信号**：`.go` 文件（`_test.go` 除外）的函数体或 `go func(){}` 块中出现 `panic(`。
+
+**核心要求：服务接口逻辑中出现的 panic 必须被 recover，并且 recover 后必须上报
+（日志 + 错误栈 + request_id，必要时告警）——不得影响整个服务的可用性。**
+
+**为什么**：Go 里未 recover 的 panic 会终结**整个进程**。一个请求的坏数据、
+一个 nil 指针，就能让服务所有接口同时不可用；goroutine 里的 panic 同样致命，
+而且 `recover` 只能捕获**同一个 goroutine** 的 panic——在启动 goroutine 的那一层
+写 `defer recover` 是兜不住子 goroutine 的。
+
+**第 1 步：列出所有 panic 点**
+
+对 diff 涉及的每个 Go 文件，按函数块（`func` 到下一个 `func`）找出 `panic(`，
+标出所在函数、行号、是否在 `go func(){}` / 新 goroutine 里。
+`main()` / `init()` 的启动期 panic 是合法的（配置缺失就该启动失败），不报。
+
+**第 2 步：逐个 panic 点判定**
+
+| 情况 | 判定 |
+|---|---|
+| panic 所在函数既无 `defer` 也无 `recover`，且没有任何调用方在其与请求入口之间兜底 | **BLOCKER** |
+| 在新开的 goroutine 里 panic（`go func(){ panic }()`），该 goroutine 内没有 `defer recover` | **BLOCKER**——外层函数的 recover 兜不住它 |
+| 有 `defer recover` 但 recover 后只做 `return` / 空处理，不记日志不上报 | **WARN**——故障被静默吞掉，无法排查 |
+| 有 `defer handle()` 之类模式、recover 写在被延迟调用的函数里 | 合法，确认 `handle` 内确有 `recover()`；没有则 **BLOCKER** |
+| 只有部分入口有兜底：请求入口统一中间件 recover 了，但定时任务 / 消费者 / 异步任务的入口没有 | **WARN**——非请求路径的 panic 同样会终结进程 |
+| panic 用于表达"不可能的分支"（如类型断言失败）而非业务错误 | 可接受，但仍须有上层兜底；没有则 **BLOCKER** |
+
+**判断"调用方是否兜底"的方法**：沿调用链向上找到最近的入口（HTTP handler、
+gRPC 方法、MQ 消费者、定时任务、goroutine 启动点），确认入口处有
+`defer func(){ if r := recover(); r != nil {...} }()`。找不到就按无兜底处理。
+只认 diff 可见的代码；调用链跨出本次变更范围时，先 grep 确认，确认不了标 WARN。
+
+**第 3 步：检查上报质量**
+
+recover 块至少要有：错误日志（含 recover 的值和堆栈 `debug.Stack()`）、
+`request_id`（请求路径）、告警或错误指标。缺任一项 → **WARN**。
+recover 后要返回调用方可识别的错误（HTTP 500 / 错误码 / 置任务状态为失败），
+不要伪装成功——静默返回零值是更隐蔽的故障。
+
+**示例对照**：
+
+```
+✗ 反例 1：接口函数直接 panic
+   func GetOrder(id string) *Order {
+       if id == "" { panic("empty id") }   // 一个坏请求 = 整个服务不可用
+       ...
+   }
+
+✗ 反例 2：外层 recover 兜不住子 goroutine
+   defer func() { recover() }()            // 兜不住下面这个 goroutine
+   go func() { process(o) }()              // process 里 panic → 进程退出
+
+✗ 反例 3：recover 了但静默吞掉
+   defer func() { recover() }()             // 故障无痕迹，无法排查
+
+✓ 正例：入口兜底 + 上报 + 返回可识别错误
+   func GetOrder(c *gin.Context) {
+       defer func() {
+           if r := recover(); r != nil {
+               logger.Errorf("panic request_id=%s err=%v stack=%s",
+                   c.GetString("request_id"), r, debug.Stack())
+               metrics.Incr("order.panic")
+               c.AbortWithStatus(500)
+           }
+       }()
+       ...
+   }
+```
+
+**非 Go 语言**：Python / Java 的未捕获异常默认只结束当前线程或请求，不终结进程，
+不判 BLOCKER；但后台线程 / 异步任务里的异常常被静默吞掉，按 **NOTE** 提醒补日志上报。
+
 ### 七彩石配置同步专项：配置项是否已同步到七彩石且覆盖所有环境
 
 **适用前提**：项目使用七彩石（Rainbow）配置中心——配置项以七彩石为准，
@@ -1054,7 +1131,9 @@ SQLAlchemy `Column(DateTime)`/`Column(Date)`、JPA `@Temporal`、Prisma schema
   **高频记录表写入与主业务在同一事务（记录失败导致业务回滚）**、
   **删除配置项但有其他服务/旧版本仍在使用**、
   **（七彩石项目）新增配置 key 确认未在七彩石定义、或只同步了部分环境**、
-  **（七彩石项目）七彩石已删除旧 key 但旧版本实例仍在读取**——
+  **（七彩石项目）七彩石已删除旧 key 但旧版本实例仍在读取**、
+  **服务逻辑中的 panic 无任何 recover 兜底（含子 goroutine 内 panic、
+  延迟函数里并无 recover 的 defer handle() 模式）**——
   不合就不能合入。
 - **WARN**：跨模块直达内部、过度抽象、现状不一致、暴露中间态但下游暂未消费、
   事务外发布完成事件、request_id 靠层层手工传参、涉用户日志缺 user_id、
@@ -1072,7 +1151,9 @@ SQLAlchemy `Column(DateTime)`/`Column(Date)`、JPA `@Temporal`、Prisma schema
   而非前缀索引**、**新增配置项无默认值**、**配置项改名不保留旧名称兼容**、
   **配置格式变更不兼容旧格式**、
   **（七彩石项目）无法确认配置 key 是否已同步到七彩石各环境、七彩石修改未发布
-  或未全量生效、读取新 key 无默认值且配置发布晚于代码发版**——
+  或未全量生效、读取新 key 无默认值且配置发布晚于代码发版**、
+  **recover 后不记日志/不上报或静默返回成功、只有请求入口有兜底而定时任务/
+  消费者/异步任务入口没有**——
   建议改，可带 `arch-debt:` 标记合入。
 - **NOTE**：值得记录但不要求本次处理（如轮询消费建议确认认领/幂等、
   日志中出现敏感凭证、集中合理使用原生复杂 SQL、ORM 大表全字段拉取）。

@@ -952,3 +952,71 @@ test('watcher(enforce): 七彩石提醒不升级为 block（NOTE 级）', () => 
   assert.equal(out.decision, undefined);
   assert.match(out.hookSpecificOutput.additionalContext, /七彩石同步提醒/);
 });
+
+// ---------- panic/recover 嗅探（Go） ----------
+
+const go = (rel, src) => writeFixture(rel, src);
+
+test('watcher(enforce): Go 接口函数直接 panic、无 defer/recover → block', () => {
+  const f = go('api/order.go',
+    "package api\n\n" +
+    "func GetOrder(id string) string {\n" +
+    "\tif id == \"\" {\n\t\tpanic(\"empty id\")\n\t}\n\treturn id\n" +
+    "}\n");
+  const r = run('arch-watcher.js', { ARCH_CHECK_WATCHER: 'enforce' }, evt(f));
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.decision, 'block');
+  assert.match(out.reason, /panic\/recover 违规.*GetOrder/);
+});
+
+test('watcher(hint): Go 接口函数直接 panic → 仅提醒，不 block', () => {
+  const f = go('api/order.go',
+    "package api\n\nfunc GetOrder(id string) string {\n\tif id == \"\" {\n\t\tpanic(\"x\")\n\t}\n\treturn id\n}\n");
+  const r = run('arch-watcher.js', {}, evt(f));
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.decision, undefined);
+  assert.match(out.hookSpecificOutput.additionalContext, /panic\/recover 违规/);
+});
+
+test('watcher: Go 函数 defer + recover + 上报 → 静默（合法）', () => {
+  const f = go('api/order.go',
+    "package api\n\nfunc GetOrder(id string) (res string) {\n" +
+    "\tdefer func() {\n\t\tif r := recover(); r != nil {\n\t\t\tlogger.Error(\"panic\", r)\n\t\t}\n\t}()\n" +
+    "\tif id == \"\" {\n\t\tpanic(\"x\")\n\t}\n\treturn id\n}\n");
+  const r = run('arch-watcher.js', {}, evt(f));
+  assert.equal(r.stdout, '');
+});
+
+test('watcher: Go 函数 recover 后无日志/上报 → 输出上报提醒，不 block', () => {
+  const f = go('api/order.go',
+    "package api\n\nfunc GetOrder(id string) string {\n" +
+    "\tdefer func() { recover() }()\n" +
+    "\tif id == \"\" {\n\t\tpanic(\"x\")\n\t}\n\treturn id\n}\n");
+  const r = run('arch-watcher.js', { ARCH_CHECK_WATCHER: 'enforce' }, evt(f));
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.decision, undefined, '未上报提醒不应 block');
+  assert.match(out.hookSpecificOutput.additionalContext, /已 recover 但块内未见日志\/上报/);
+});
+
+test('watcher: Go 函数有 defer 无 recover（defer handle() 模式）→ 仅提醒', () => {
+  const f = go('api/order.go',
+    "package api\n\nfunc GetOrder(id string) string {\n\tdefer handle()\n\tif id == \"\" {\n\t\tpanic(\"x\")\n\t}\n\treturn id\n}\n");
+  const r = run('arch-watcher.js', { ARCH_CHECK_WATCHER: 'enforce' }, evt(f));
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.decision, undefined);
+  assert.match(out.hookSpecificOutput.additionalContext, /有 defer 但块内无 recover/);
+});
+
+test('watcher: go func(){}() 里的 panic → 命中（匿名函数块）', () => {
+  const f = go('job/worker.go',
+    "package job\n\nfunc Start() {\n\tgo func() {\n\t\tfor {\n\t\t\tif bad() {\n\t\t\t\tpanic(\"bad\")\n\t\t\t}\n\t\t}\n\t}()\n}\n");
+  const r = run('arch-watcher.js', { ARCH_CHECK_WATCHER: 'enforce' }, evt(f));
+  assert.equal(JSON.parse(r.stdout).decision, 'block');
+});
+
+test('watcher: main/init 里的 panic 与 _test.go → 不检查', () => {
+  const main = go('cmd/app/main.go', "package main\n\nfunc main() {\n\tif err != nil {\n\t\tpanic(err)\n\t}\n}\n");
+  assert.equal(run('arch-watcher.js', { ARCH_CHECK_WATCHER: 'enforce' }, evt(main)).stdout, '');
+  const tf = go('api/order_test.go', "package api\n\nfunc TestX() {\n\tpanic(\"x\")\n}\n");
+  assert.equal(run('arch-watcher.js', { ARCH_CHECK_WATCHER: 'enforce' }, evt(tf)).stdout, '');
+});

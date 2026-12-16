@@ -110,6 +110,12 @@ infra/          12      DB/HTTP 适配
    七彩石导出/同步记录和 ARCHITECTURE.md 的环境清单，列出：各 key 是否有默认值、
    已知覆盖了哪些环境、哪些环境未确认。检查器不连平台，未确认的标 WARN 要求人工核对。
    详细判定标准见 arch-check 技能的"七彩石配置同步专项"。
+16. **panic/recover**：搜索全库 `.go` 文件（`_test.go` 除外）中含 `panic(` 的函数
+   和 `go func(){}` 块，检查：函数内（或沿调用链向上的请求入口）是否有
+   `defer + recover()` 兜底；子 goroutine 是否自带 recover；recover 后是否记日志
+   并上报、是否返回可识别错误；定时任务/消费者/异步任务入口是否也有兜底。
+   `main`/`init` 的启动期 panic 不计。详细判定标准见 arch-check 技能的
+   "panic/recover 专项"。
 
 ## 第 3 步：输出报告
 
