@@ -516,6 +516,22 @@ function sniffPanicRecover(filePath, source) {
   return hard || notes.length ? { hard, note: notes.join(' ') || null } : null;
 }
 
+// ---------- 用户维度限流嗅探：注册了接口但文件内未见限流 ----------
+// 限流常在网关/中间件统一做，单文件判断不了有没有——只提醒，永不 enforce。
+// 命中条件：文件内有接口注册特征（Express/FastAPI/Flask/Spring/gRPC/gin 等）
+// 且全文件没有任何限流/熔断相关标识。ARCH_CHECK_RATELIMIT=off 可关闭。
+const ROUTE_RE = /@(?:app|router|bp|blueprint|api|ns)\.(?:get|post|put|patch|delete|route)\s*\(|@(?:Request|Get|Post|Put|Delete|Patch)Mapping\b|\.Handle(?:Func)?\s*\(\s*["'`]|\b\w+\.(?:GET|POST|PUT|DELETE|PATCH|get|post|put|delete|patch)\s*\(\s*["'`]\s*\/|add_api_route\s*\(|@api_view\b|@app\.(?:get|post|route)\s*\(|@(?:Get|Post|Put|Delete)\(\s*["'`]\/|\.Group\s*\(\s*["'`]/;
+const LIMIT_RE = /rate.?limit|limiter|throttle|令牌桶|滑动窗口|漏桶|限流|熔断|circuit.?breaker|semaphore|too.?many.?requests|\b429\b/i;
+
+function sniffRateLimit(filePath, source) {
+  if ((process.env.ARCH_CHECK_RATELIMIT || '').toLowerCase() === 'off') return null;
+  if (!ROUTE_RE.test(source) || LIMIT_RE.test(source)) return null;
+  return '用户维度限流提醒: 本文件注册了服务接口，但文件内未见限流相关实现 — ' +
+    '服务接口应按用户 ID 维度对同一用户的连续请求限流；接口在一个窗口内多次报错时，' +
+    '应触发更严格的限流/熔断。若已在网关或中间件统一限流，确认限流 key 含用户 ID 且覆盖报错窗口，' +
+    '可在 ARCHITECTURE.md 注明中间件位置。详见 /arch-check 用户维度限流专项。';
+}
+
 // ---------- 主流程 ----------
 if (config.watcher === 'off') process.exit(0);
 
@@ -562,6 +578,7 @@ readHookInput((event) => {
       sniffConfigCompat(filePath),                 // 配置兼容性提醒（代码文件也可能是配置）
       sniffRainbowSync(filePath, source),           // 七彩石配置同步提醒（仅项目使用七彩石时）
       panicHit && panicHit.note,                    // recover 未上报 / defer 无 recover 提醒（永不 enforce）
+      sniffRateLimit(filePath, source),             // 接口无用户维度限流提醒（永不 enforce）
     ].filter(Boolean);
 
     const hardHits = [archHit && archHit.msg, sql.hard, loopInsert, timeoutSniff.hard, datetimeHit, floatDoubleHit, panicHit && panicHit.hard].filter(Boolean);

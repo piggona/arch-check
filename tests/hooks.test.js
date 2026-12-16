@@ -1020,3 +1020,44 @@ test('watcher: main/init 里的 panic 与 _test.go → 不检查', () => {
   const tf = go('api/order_test.go', "package api\n\nfunc TestX() {\n\tpanic(\"x\")\n}\n");
   assert.equal(run('arch-watcher.js', { ARCH_CHECK_WATCHER: 'enforce' }, evt(tf)).stdout, '');
 });
+
+// ---------- 用户维度限流嗅探 ----------
+
+const routeSrc = (body) =>
+  "import { Router } from 'express';\nconst r = Router();\n" +
+  "r.get('/api/orders', async (req, res) => {\n" + body + "});\nexport default r;\n";
+
+test('watcher: 注册接口但无任何限流实现 → 输出用户维度限流提醒', () => {
+  const f = writeFixture('src/api/orders.ts', routeSrc("  res.json(await all(req.query));\n"));
+  const r = run('arch-watcher.js', {}, evt(f));
+  const out = JSON.parse(r.stdout);
+  assert.match(out.hookSpecificOutput.additionalContext, /用户维度限流提醒/);
+  assert.match(out.hookSpecificOutput.additionalContext, /窗口内多次报错/);
+});
+
+test('watcher: 接口文件内已有限流实现 → 无限流提醒', () => {
+  const f = writeFixture('src/api/orders.ts',
+    routeSrc("  await rateLimit(req.user.id);\n  res.json(await all(req.query));\n"));
+  const r = run('arch-watcher.js', {}, evt(f));
+  assert.doesNotMatch(r.stdout, /用户维度限流提醒/);
+});
+
+test('watcher: 不注册接口的普通文件 → 无限流提醒（防误报）', () => {
+  const f = writeFixture('src/service/calc.ts', 'export const add = (a, b) => a + b;\n');
+  const r = run('arch-watcher.js', {}, evt(f));
+  assert.equal(r.stdout, '');
+});
+
+test('watcher(enforce): 限流提醒不升级为 block（NOTE 级）', () => {
+  const f = writeFixture('src/api/orders.ts', routeSrc("  res.json([]);\n"));
+  const r = run('arch-watcher.js', { ARCH_CHECK_WATCHER: 'enforce' }, evt(f));
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.decision, undefined);
+  assert.match(out.hookSpecificOutput.additionalContext, /用户维度限流提醒/);
+});
+
+test('watcher: ARCH_CHECK_RATELIMIT=off → 关闭限流提醒', () => {
+  const f = writeFixture('src/api/orders.ts', routeSrc("  res.json([]);\n"));
+  const r = run('arch-watcher.js', { ARCH_CHECK_RATELIMIT: 'off' }, evt(f));
+  assert.equal(r.stdout, '');
+});

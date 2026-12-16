@@ -194,6 +194,22 @@
 | `config/config.yaml` | 应用配置 | YAML |
 | `application.properties` | Spring Boot 配置 | properties |
 
+## 接口限流（用户维度）
+
+<!-- 按项目实际修改；arch-check 的"用户维度限流专项"按本节执行。
+     写明限流在哪一层做，检查器才不会把"代码里看不到"当成"没限流"。 -->
+
+- **限流位置**：<统一中间件，如 `middleware/ratelimit.go`；或网关插件名>，
+  默认对 `<哪些路由/全部对外接口>` 生效。
+- **限流维度**：`<接口名>:<user_id>`，user_id 取自鉴权上下文；匿名接口按
+  `<IP / API key>` 兜底。
+- **阈值**：默认 `<N>` 次 / `<窗口>`，从配置读取；高风险接口
+  （大模型调用、导出、写操作）单独配置。
+- **报错窗口限流**：同一 user + 接口在 `<窗口>` 内报错达 `<M>` 次 →
+  触发更严格的限流 `<N'>` 次 / `<窗口>`，持续 `<冷却时长>` 后自动恢复。
+- **超限响应**：HTTP 429 + `Retry-After`；记日志（user_id、request_id、接口、计数/阈值）。
+- **多实例**：计数存 `<Redis 等>`；存储不可用时策略 `<fail-open / fail-closed>`。
+
 ## panic 与 recover（Go）
 
 <!-- 项目有 Go 服务时按实际框架修改；arch-check 的"panic/recover 专项"按本节执行 -->

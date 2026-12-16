@@ -51,7 +51,10 @@ description: >
    无法确认是否同步时标 WARN 要求用户确认；
    panic/recover（Go）——服务逻辑里的 panic 必须在入口 defer+recover 兜底并上报
    （日志带 request_id 和堆栈、告警），再返回可识别错误；未 recover 的 panic 终结
-   整个进程，recover 只捕获同一 goroutine，子 goroutine 须自带 recover
+   整个进程，recover 只捕获同一 goroutine，子 goroutine 须自带 recover；
+   用户维度限流——对外接口按用户 ID 限流同一用户的连续请求（超限 429 + Retry-After），
+   用户 ID 取自鉴权上下文而非客户端字段；接口在窗口内多次报错须触发更严格的限流/熔断，
+   阈值从配置读、多实例共享计数；限流在网关时需用户确认，不默认已限流
 
 ## arch-debt 标记语法
 
@@ -79,7 +82,8 @@ description: >
   项目使用七彩石时，修改配置文件或代码新增配置 key 读取——提醒同步到七彩石
   所有环境并发布生效；Go 文件函数/匿名函数块里有 panic 且无 defer 也无 recover——
   提醒在入口 defer+recover 兜底并上报，recover 后无日志/上报或有 defer 无 recover——
-  提醒确认并补上报）。
+  提醒确认并补上报；文件内注册了服务接口但未见限流实现——提醒按用户 ID 限流
+  并在报错窗口触发加严限流，网关/中间件已统一限流时可在 ARCHITECTURE.md 注明）。
   提醒强度由 `ARCH_CHECK_WATCHER` 控制：`hint`（默认，仅提示）/
   `enforce`（输出阻断提醒，代理会自我修正）/ `off`
 
@@ -90,3 +94,4 @@ description: >
 | `ARCH_CHECK_WATCHER` | `hint` | 写后嗅探强度 hint/enforce/off |
 | `ARCH_CHECK_ACTIVATE` | `on` | 会话注入开关 on/off |
 | `ARCH_CHECK_RAINBOW` | 自动探测 | 强制开/关七彩石提醒 on/off（默认按依赖清单/ARCHITECTURE.md 是否含 rainbow） |
+| `ARCH_CHECK_RATELIMIT` | `on` | 设为 `off` 关闭"接口未见限流"的写后提醒 |
