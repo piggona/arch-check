@@ -12,6 +12,7 @@
 //
 // 【定制点】SNIFF_RULES 是嗅探规则表——把你们团队的分层命名和禁配依赖填进来。
 
+const { mysqlP0 } = require('./mysql-p0');
 const fs = require('fs');
 const path = require('path');
 const { config, writeHookOutput, readHookInput } = require('./arch-runtime');
@@ -565,7 +566,7 @@ readHookInput((event) => {
     if (!filePath || typeof filePath !== 'string') process.exit(0);
 
     // 文件类型识别：代码/SQL 文件走全部嗅探；配置文件只做兼容性提醒
-    const isCodeFile = /\.(js|jsx|ts|tsx|mjs|cjs|py|sql|go)$/.test(filePath);
+    const isCodeFile = /\.(js|jsx|ts|tsx|mjs|cjs|py|sql|go|java|kt)$/.test(filePath);
     const isConfigFile = CONFIG_FILE_RE.test(filePath);
     if (!isCodeFile && !isConfigFile) process.exit(0);
 
@@ -583,6 +584,7 @@ readHookInput((event) => {
 
     const layer = detectLayer(filePath);
     const archHit = checkFile(filePath, source);   // 架构违规（可 enforce）
+    const p0 = mysqlP0(filePath, source);
     const sql = sniffSqlUsage(source);             // SELECT * 违规（可 enforce）+ 裸 DML 提醒
     const loopInsert = sniffLoopInsert(source);    // 循环逐条写入（可 enforce）
     const timeoutSniff = sniffTimeoutDesign(source); // 单窗口超时（可 enforce）+ 阈值硬编码提醒
@@ -590,6 +592,7 @@ readHookInput((event) => {
     const floatDoubleHit = sniffFloatDouble(source); // FLOAT/DOUBLE 类型（可 enforce）
     const panicHit = sniffPanicRecover(filePath, source); // panic 无 recover（可 enforce）+ 未上报提醒
     const notes = [
+      ...p0.notes,
       sniffPollingConsumer(source),                // 状态同步提醒（永不 enforce）
       sniffLogTrace(source, layer),                // 日志串联提醒（永不 enforce）
       sql.note,                                    // 裸 SQL 提醒（永不 enforce）
@@ -605,7 +608,7 @@ readHookInput((event) => {
       sniffTruncate(source),                     // 长度敏感操作无截断提醒（永不 enforce）
     ].filter(Boolean);
 
-    const hardHits = [archHit && archHit.msg, sql.hard, loopInsert, timeoutSniff.hard, datetimeHit, floatDoubleHit, panicHit && panicHit.hard].filter(Boolean);
+    const hardHits = [...p0.hard, archHit && archHit.msg, sql.hard, loopInsert, timeoutSniff.hard, datetimeHit, floatDoubleHit, panicHit && panicHit.hard].filter(Boolean);
     if (config.watcher === 'enforce' && hardHits.length) {
       writeHookOutput('PostToolUse', null, {
         decision: 'block',

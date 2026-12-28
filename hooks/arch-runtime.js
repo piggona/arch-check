@@ -33,6 +33,7 @@ const config = {
 function getActivationContext() {
   if (!config.activate) return '';
   return 'ARCH-CHECK ACTIVE — 写代码时遵守项目根 ARCHITECTURE.md 的分层与依赖约束。' +
+    'P0 优先检查 MySQL 全表扫描和多 Pod 同时查同一份数据。共享 Redis 缓存，同一 key 只允许一个实例回源。' +
     '变更完成后提醒用户可运行 /arch-check 做架构检查；暂缓修复的架构问题用 ' +
     '`arch-debt: <上限>, <触发条件>` 注释标记。';
 }

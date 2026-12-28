@@ -209,12 +209,15 @@ test('watcher: SELECT * → 输出数据库访问违规提醒', () => {
   assert.match(out.hookSpecificOutput.additionalContext, /SELECT \*/);
 });
 
-test('watcher: 显式字段的原生 SELECT → 静默（合法复杂查询）', () => {
+test('watcher: 无过滤 JOIN → 复核计划，不按 SELECT * 拦截', () => {
   const f = writeFixture('src/infra/report.ts',
     "export function summary() {\n  return db.query('SELECT o.id, o.amount, u.name FROM orders o JOIN users u ON u.id = o.user_id');\n}\n");
-  const r = run('arch-watcher.js', {}, evt(f));
+  const r = run('arch-watcher.js', { ARCH_CHECK_WATCHER: 'enforce' }, evt(f));
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, '');
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.decision, undefined);
+  assert.match(out.hookSpecificOutput.additionalContext, /P0.*EXPLAIN/);
+  assert.doesNotMatch(r.stdout, /使用 SELECT \*/);
 });
 
 test('watcher: 裸 INSERT INTO → 提醒走 ORM', () => {
@@ -234,12 +237,15 @@ test('watcher: ORM 调用 → 静默', () => {
   assert.equal(r.stdout, '');
 });
 
-test('watcher: count(*) 不误伤', () => {
+test('watcher: count(*) → 复核计划，不按 SELECT * 拦截', () => {
   const f = writeFixture('src/infra/stats.ts',
     "const n = await db.query('SELECT count(*) FROM orders');\n");
-  const r = run('arch-watcher.js', {}, evt(f));
+  const r = run('arch-watcher.js', { ARCH_CHECK_WATCHER: 'enforce' }, evt(f));
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, '');
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.decision, undefined);
+  assert.match(out.hookSpecificOutput.additionalContext, /P0.*EXPLAIN/);
+  assert.doesNotMatch(r.stdout, /使用 SELECT \*/);
 });
 
 test('watcher(enforce): SELECT * 升级为 block（确定性违规）', () => {
@@ -1118,4 +1124,81 @@ test('watcher: 调用了 rateLimit 不会被当成"已截断" → 仍输出截�
     "  logger.info('o', JSON.stringify(req.body));\n};\n");
   const r = run('arch-watcher.js', {}, evt(f));
   assert.match(r.stdout, /输入截断提醒/);
+});
+
+// P0 检查通过真实 PostToolUse 输入验证，避免只测正则而漏掉宿主输出。
+function runP0(name, source, mode = 'enforce') {
+  const f = writeFixture('src/infra/' + name, source);
+  const r = run('arch-watcher.js', { ARCH_CHECK_WATCHER: mode }, evt(f));
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout ? JSON.parse(r.stdout) : {};
+}
+
+test('P0: 分条检查 SQL，其他语句、注释和字符串不能提供 WHERE', () => {
+  const out = runP0('read.sql', "SELECT id FROM a WHERE id=?;\nSELECT 'where;limit', id\nFROM `catalog` /* WHERE id=? */;");
+  assert.equal(out.decision, 'block');
+  assert.match(out.reason, /P0.*全表扫描.*catalog.*EXPLAIN/);
+});
+
+test('P0: 无条件更新和删除均阻断', () => {
+  for (const sql of ['UPDATE jobs SET state=0', 'DELETE FROM jobs WHERE 1=1']) {
+    const out = runP0('write.sql', sql);
+    assert.equal(out.decision, 'block');
+    assert.match(out.reason, /P0.*写操作/);
+  }
+});
+
+test('P0: Go 原始字符串无界查询，hint 提醒，off 静默', () => {
+  const code = 'db.Query(`SELECT id, name FROM items`)';
+  const out = runP0('load.go', code, 'hint');
+  assert.match(out.hookSpecificOutput.additionalContext, /P0.*全表扫描/);
+  assert.deepEqual(runP0('load.go', code, 'off'), {});
+});
+
+test('P0: 模糊匹配、索引列函数、动态 SQL、ORM 无界读取要求复核', () => {
+  for (const code of [
+    "db.query(\"SELECT id FROM t WHERE name LIKE '%abc'\")",
+    "db.query('SELECT id FROM t WHERE DATE(created_at) = ?')",
+    "db.query('SELECT id FROM t ' + filters)",
+    "let sql = 'SELECT id FROM t '; sql += 'WHERE id=?';",
+    'await prisma.items.findMany()',
+  ]) {
+    const out = runP0('filter.ts', code);
+    assert.equal(out.decision, undefined);
+    assert.match(out.hookSpecificOutput.additionalContext, /P0.*EXPLAIN/);
+  }
+});
+
+test('P0: 过滤查询、游标分页和注释不误报', () => {
+  const out = runP0('safe.py', '# SELECT id FROM orders\nquery("SELECT id FROM orders WHERE id > ? ORDER BY id LIMIT 20")');
+  assert.doesNotMatch(JSON.stringify(out), /P0/);
+});
+
+test('P0: 启动预热和定时查库可同时命中两个专项', () => {
+  const out = runP0('start.go', 'func init() { db.Query("SELECT id FROM catalog") }');
+  assert.equal(out.decision, 'block');
+  assert.match(out.reason, /全表扫描/);
+  assert.match(out.reason, /多 Pod.*Redis/);
+});
+
+test('P0: 定时刷新、启动和 Redis miss 后直接查库均需复核跨实例互斥', () => {
+  for (const [name, code] of [
+    ['jobs.ts', 'setInterval(() => db.query("SELECT id FROM t WHERE id=?"), 1000)'],
+    ['jobs.go', 'ticker := time.NewTicker(d); for range ticker.C { db.Find(&items) }'],
+    ['Jobs.java', '@Scheduled(fixedRate=5000) void sync() { repo.findAll(); }'],
+    ['jobs.py', 'if not redis.get(key):\n    cursor.execute("SELECT id FROM t WHERE id=?")'],
+  ]) {
+    const out = runP0(name, code);
+    assert.equal(out.decision, undefined);
+    assert.match(out.hookSpecificOutput.additionalContext, /P0.*多 Pod.*Redis/);
+  }
+});
+
+test('P0: 仅读共享缓存、跨实例锁保护刷新、无关函数查库不报多 Pod', () => {
+  for (const code of [
+    'setInterval(() => redis.get(key), 1000)',
+    'setInterval(() => withDistributedLock(key, async () => { if (!await redis.get(key)) db.query("SELECT id FROM t WHERE id=?") }), 1000)',
+    'setInterval(() => withDistributedLock(key, () => db.query("SELECT id FROM t WHERE id=?")), 1000)',
+    'function init() { start() }\nfunction request() { db.query("SELECT id FROM t WHERE id=?") }',
+  ]) assert.doesNotMatch(JSON.stringify(runP0('guard.ts', code)), /多 Pod/);
 });
